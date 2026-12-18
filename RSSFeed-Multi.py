@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/python3
 """
 RSSFeed-Multi.py
 Author             :  Martin Coleman with major contributions by Raspberry Pi forum user ghp
@@ -9,29 +9,86 @@ Free and open for all to use.  But put credit where credit is due.
 Use the rocker switch to flip between feeds, button 4 (the one on it's own) will shutdown.
 
 OVERVIEW:-----------------------------------------------------------------------
-Obtian data from an RSS feeds and display it on an LCD
+Obtain data from RSS feeds and display it on a PiFace CAD LCD.
+
+The list of feeds is read from rss-feeds.txt, so it can be edited on any machine
+by putting the SD card in a reader.  The first of these that exists is used:
+
+    /boot/firmware/rss-feeds.txt   (Raspberry Pi OS Bookworm and later)
+    /boot/rss-feeds.txt            (older Raspberry Pi OS)
+    rss-feeds.txt next to this script
+
+or pass --feeds /path/to/file.  If there is no file (or it is broken) the
+built-in DEFAULT_FEEDS are used, and a broken file is reported on the LCD.
+The file is checked again whenever you switch feed, so edits show up without a restart.
+
+Two file formats are understood:
+
+    * one feed per line:        Feed name | https://example.com/feed.xml
+      (blank lines and lines starting with # are ignored)
+    * the original list format: [{"feed_name": "...", "url": "..."}, ...]
+      (a trailing comma is fine)
 """
 
-import pifacecad
-try:
-    from lcdScroll import Scroller
-except ImportError:
-    print ("Please ensure lcdScroll.py is in the current directory")
-try:    
-    import feedparser
-except ImportError:
-    print ("The feedparser module is missing! Please run; sudo pip install feedparser and try again.")    
+import argparse
+import ast
+import html
+import http.client
+import json
+import logging
+import os
+import signal
+import subprocess
 import sys
 import threading
 import time
-import copy
-import os
+import unicodedata
+import urllib.request
+from collections import namedtuple
 
+try:
+    from lcdScroll import Scroller
+except ImportError:
+    sys.exit("Please ensure lcdScroll.py is in the same directory as this script.")
+try:
+    import feedparser
+except ImportError:
+    sys.exit("The feedparser module is missing! Please run: sudo apt install python3-feedparser "
+             "(or pip install feedparser inside a virtual environment) and try again.")
 
-RSS_FEEDS = [
-    {"feed_name": "BBC News - UK", "url": "http://feeds.bbci.co.uk/news/rss.xml?edition=uk"},
-    {"feed_name": "BBC News - US", "url": "http://feeds.bbci.co.uk/news/rss.xml?edition=us"},
-    {"feed_name": "BBC News - Intl", "url": "http://feeds.bbci.co.uk/news/rss.xml?edition=int"},
+log = logging.getLogger("rss-ticker")
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+LCD_WIDTH = 16
+LCD_HEIGHT = 2
+
+SCROLL_DELAY = 0.05      # seconds per character step (the old code really ran at ~0.05)
+START_PAUSE = 1.5        # seconds to show a long headline before it starts scrolling
+SCROLL_CYCLES = 2        # how many times a long headline scrolls before moving on
+HOLD_SECONDS = 6         # how long a headline that fits on one line stays up
+REFRESH_SECONDS = 15 * 60  # re-download the current feed this often
+RETRY_SECONDS = 60       # retry this often when a download fails
+FETCH_TIMEOUT = 10       # seconds before giving up on a download
+MAX_FEED_BYTES = 2 * 1024 * 1024
+USER_AGENT = "RSS-Ticker/2.0 (+https://github.com/Trotter73/RSS-Ticker)"
+
+SHUTDOWN_DELAY = 5       # seconds the "Shutdown In 5" message is shown
+BUTTON_SHUTDOWN = 4      # the button on its own
+BUTTON_PREVIOUS = 6      # rocker switch, left
+BUTTON_NEXT = 7          # rocker switch, right
+
+CONFIG_PATHS = [
+    "/boot/firmware/rss-feeds.txt",
+    "/boot/rss-feeds.txt",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "rss-feeds.txt"),
+]
+
+DEFAULT_FEEDS = [
+    {"feed_name": "BBC News - UK", "url": "https://feeds.bbci.co.uk/news/rss.xml?edition=uk"},
+    {"feed_name": "BBC News - US", "url": "https://feeds.bbci.co.uk/news/rss.xml?edition=us"},
+    {"feed_name": "BBC News - Intl", "url": "https://feeds.bbci.co.uk/news/rss.xml?edition=int"},
     {"feed_name": "Toms Hardware", "url": "https://www.tomshardware.com/uk/feeds/all"},
     {"feed_name": "BBC Weather", "url": "https://weather-broker-cdn.api.bbci.co.uk/en/forecast/rss/3day/3209928"},
     {"feed_name": "Pi Blog", "url": "https://www.raspberrypi.org/blog/feed/"},
@@ -40,141 +97,351 @@ RSS_FEEDS = [
     {"feed_name": "Pimoroni", "url": "https://blog.pimoroni.com/rss/"},
 ]
 
+RSSFeed = namedtuple("RSSFeed", ["feed_name", "feed_url"])
 
-class RSSFeed(object):
-    def __init__(self, feed_name, feed_url):
-        self.feed_name = feed_name
-        self.feed_url = feed_url
 
-class FeedViewer:
-    def __init__(self, cad):
+# ---------------------------------------------------------------------------
+# Text clean-up: the LCD only has a basic (roughly ASCII) character set
+# ---------------------------------------------------------------------------
+_REPLACEMENTS = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2033": '"',
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-",
+    "\u2015": "-", "\u2212": "-",
+    "\u2026": "...", "\u2022": "-", "\u00b7": "-",
+    "\u00a0": " ", "\u2009": " ", "\u200b": "",
+    "\u00a3": "GBP ", "\u20ac": "EUR ", "\u00d7": "x",
+})
+
+
+def to_lcd_text(text):
+    """Turn a headline into plain ASCII that the LCD can show."""
+    text = html.unescape(text or "").translate(_REPLACEMENTS)
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return " ".join(text.split())
+
+
+# ---------------------------------------------------------------------------
+# Feed list (external file with built-in fallback)
+# ---------------------------------------------------------------------------
+_SMART_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+
+
+def parse_feed_text(text):
+    """Turn the contents of a feeds file into a list of RSSFeed. Raises ValueError."""
+    text = text.lstrip("\ufeff").strip()   # a BOM is added by some Windows editors
+    if not text:
+        raise ValueError("file is empty")
+
+    items = []
+    if text.startswith("["):
+        text = text.translate(_SMART_QUOTES)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            try:
+                data = ast.literal_eval(text)   # the original format, which allowed a trailing comma
+            except (ValueError, SyntaxError) as e:
+                raise ValueError("can't read the feed list (%s)" % e)
+        if not isinstance(data, list):
+            raise ValueError("expected a list of feeds")
+        for number, item in enumerate(data, 1):
+            if not isinstance(item, dict) or "feed_name" not in item or "url" not in item:
+                raise ValueError('feed %d needs "feed_name" and "url"' % number)
+            items.append((str(item["feed_name"]).strip(), str(item["url"]).strip()))
+    else:
+        for number, line in enumerate(text.splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "|" not in line:
+                raise ValueError("line %d: expected 'Name | URL'" % number)
+            name, url = line.rsplit("|", 1)
+            items.append((name.strip(), url.strip()))
+
+    feeds = []
+    for name, url in items:
+        if not name or not url.lower().startswith(("http://", "https://")):
+            raise ValueError("bad feed entry: %r %r" % (name, url))
+        feeds.append(RSSFeed(name, url))
+    if not feeds:
+        raise ValueError("no feeds found")
+    return feeds
+
+
+class FeedSource(object):
+    """The list of feeds, re-read from disk when the file changes."""
+
+    def __init__(self, paths, defaults):
+        self.paths = paths
+        self.defaults = [RSSFeed(d["feed_name"], d["url"]) for d in defaults]
+        self.feeds = list(self.defaults)
+        self.path = None        # file the feeds came from (None = built-in list)
+        self.error = None       # why the file could not be used, if it couldn't
+        self._mtime = None
+        self.reload()
+
+    def _find(self):
+        for path in self.paths:
+            if os.path.isfile(path):
+                return path
+        return None
+
+    def reload(self):
+        """Re-read the file if it is new or has changed. Returns True if the list changed."""
+        path = self._find()
+        if path is None:
+            changed = self.path is not None or self.error is not None
+            self.path, self._mtime, self.error = None, None, None
+            if changed:
+                self.feeds = list(self.defaults)
+            return changed
+        try:
+            mtime = os.path.getmtime(path)
+            if path == self.path and mtime == self._mtime:
+                return False
+            self.path, self._mtime = path, mtime
+            with open(path, "r", encoding="utf-8-sig") as handle:
+                feeds = parse_feed_text(handle.read())
+        except (OSError, ValueError) as e:     # UnicodeDecodeError is a ValueError
+            self.error = "%s: %s" % (path, e)
+            log.error("Feeds file not used - %s", self.error)
+            return False                       # keep whatever list we already had
+        self.error = None
+        self.feeds = feeds
+        log.info("Loaded %d feeds from %s", len(feeds), path)
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Downloading
+# ---------------------------------------------------------------------------
+def fetch_titles(url):
+    """Download a feed and return a list of cleaned-up headlines ([] on any failure)."""
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as response:
+            data = response.read(MAX_FEED_BYTES)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        log.warning("Could not fetch %s: %s", url, e)
+        return []
+    try:
+        parsed = feedparser.parse(data)
+        titles = [to_lcd_text(entry.get("title", "")) for entry in parsed.entries]
+    except Exception as e:      # feedparser can choke on really broken feeds
+        log.warning("Could not parse %s: %s", url, e)
+        return []
+    return [title for title in titles if title]
+
+
+# ---------------------------------------------------------------------------
+# LCD
+# ---------------------------------------------------------------------------
+class FeedViewer(object):
+    def __init__(self, cad, scroll_delay=SCROLL_DELAY):
         self.cad = cad
+        self.scroll_delay = scroll_delay
+        self.lcd_lock = threading.Lock()    # only one thread may touch the LCD at a time
+        self._stop_event = None
+        self._thread = None
         self.cad.lcd.backlight_on()
         self.cad.lcd.blink_off()
         self.cad.lcd.cursor_off()
 
     def start(self, feed):
-        self.current_feed = feed
+        """Show a feed. Whatever was showing before is stopped (without waiting for it)."""
+        self.stop()
+        stop = threading.Event()
+        thread = threading.Thread(target=self._update, args=(feed, stop), name="update")
+        thread.daemon = True    # never keep the program alive on exit
+        self._stop_event, self._thread = stop, thread
+        thread.start()
 
-        self.run = True
-        self.stopped_event = threading.Event()
-
-        self.thread_update = threading.Thread(target=self._update, name="update")
-        self.thread_update.start()
-
-    def stop(self):
-        self.run = False
-        self.stopped_event.wait()
-        self.stopped_event.clear()
+    def stop(self, wait=False):
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if wait and self._thread is not None:
+            self._thread.join(FETCH_TIMEOUT + 2)
 
     def terminate(self):
-        cad.lcd.blink_off()
-        cad.lcd.cursor_off()
-        cad.lcd.backlight_off()
-        cad.lcd.clear()
+        self.stop(wait=True)
+        with self.lcd_lock:
+            self.cad.lcd.blink_off()
+            self.cad.lcd.cursor_off()
+            self.cad.lcd.backlight_off()
+            self.cad.lcd.clear()
 
-    def _update(self):
+    def show(self, lines, stop=None, clear=False):
+        """Write lines to the LCD. Returns False (and writes nothing) if `stop` has been set."""
+        text = Scroller(lines=lines, width=LCD_WIDTH, height=LCD_HEIGHT).current()
+        return self._write(text, stop, clear)
+
+    def _write(self, text, stop=None, clear=False):
+        with self.lcd_lock:
+            if stop is not None and stop.is_set():
+                return False
+            if clear:
+                self.cad.lcd.clear()
+            # Always start from the top-left; otherwise the cursor carries on from
+            # wherever the last write ended and the first row is written off-screen.
+            self.cad.lcd.set_cursor(0, 0)
+            self.cad.lcd.write(text)
+            return True
+
+    def _update(self, feed, stop):
         """ running in a thread; rolling feeds to lcd"""
-        speed_time = 0.01 # How fast to scroll the lcd
-        current_position = 0
-        rawfeed=feedparser.parse(self.current_feed.feed_url)
-        self.cad.lcd.clear()
+        name = to_lcd_text(feed.feed_name)
+        titles = []
+        position = 0
+        next_fetch = 0.0
 
-        while self.run:
-            try:
-                feed = rawfeed['entries'][current_position]['title']
-            except Exception:
-                # most possibly end of feed arrived
-                current_position = 0
+        if not self.show([name, "Loading..."], stop, clear=True):
+            return
+        while not stop.is_set():
+            if time.monotonic() >= next_fetch:
+                fresh = fetch_titles(feed.feed_url)
+                if stop.is_set():
+                    return
+                if fresh:
+                    titles, position = fresh, 0
+                    next_fetch = time.monotonic() + REFRESH_SECONDS
+                else:   # keep showing the old headlines, if there are any, and try again soon
+                    next_fetch = time.monotonic() + RETRY_SECONDS
+
+            if not titles:
+                self.show([name, "No data"], stop)
+                stop.wait(max(0.0, next_fetch - time.monotonic()))
                 continue
 
-            title = self.current_feed.feed_name
-            lines = [title,feed]
+            if position >= len(titles):
+                position = 0
+            self._scroll_headline(stop, name, titles[position])
+            position += 1
 
-            #  Create our scroller instance:
-            scroller = Scroller(lines=lines)
-            t_end = time.time() + 60 # How long to scroll each entry of the feed, in seconds.
-            while time.time() < t_end:
-                if not self.run: break
-                #Get the updated scrolled lines, and display:
-                message = scroller.scroll()
-                self.cad.lcd.write(message)
+    def _scroll_headline(self, stop, name, title):
+        scroller = Scroller(lines=[name, title], width=LCD_WIDTH, height=LCD_HEIGHT)
+        cycle = scroller.scroll_cycle()
+        if not cycle:           # it all fits, so just hold it
+            if self._write(scroller.current(), stop):
+                stop.wait(HOLD_SECONDS)
+            return
+        frame = scroller.current()
+        for step in range(cycle * SCROLL_CYCLES):
+            if not self._write(frame, stop):
+                return
+            if stop.wait(START_PAUSE if step == 0 else self.scroll_delay):
+                return
+            frame = scroller.scroll()
 
-                self._sleep(speed_time)
-
-            current_position += 1
-        self.stopped_event.set()
-
-    def _sleep(self, t):
-        """a stoppable time.sleep()"""
-        t_end = time.time() + t
-
-        while time.time() < t_end:
-            if not self.run: break
-            time.sleep(0.05)
-
-# listener cannot deactivate itself so we have to wait until it has
-# finished using a threading.Barrier.
-# global end_barrier
-end_barrier = threading.Barrier(2)
 
 class RSSController(object):
-    def __init__(self, cad, feeds, feed_index=0):
-        self.feeds = feeds
-        self.feed_index = feed_index
+    def __init__(self, cad, source, scroll_delay=SCROLL_DELAY):
+        self.source = source
+        self.feed_index = 0
         self.lock = threading.Lock()
-
+        self.viewer = FeedViewer(cad, scroll_delay)
         with self.lock:
-            self.viewer = FeedViewer(cad)
-            current_feed = copy.copy( self.feeds[self.feed_index] )
-            self.viewer.start( current_feed)
+            self._show_current()
+
+    def _show_current(self):
+        feeds = self.source.feeds
+        self.feed_index %= len(feeds)
+        self.viewer.start(feeds[self.feed_index])
+
+    def _step(self, delta):
+        with self.lock:
+            self.source.reload()
+            self.feed_index += delta
+            self._show_current()
+
+    def restart(self):
+        """Show the current feed again from the start."""
+        self._step(0)
 
     def next_feed(self, event=None):
-        with self.lock:
-            self.feed_index = (self.feed_index + 1) % len(self.feeds)
-            self.viewer.stop()
-            current_feed = copy.copy( self.feeds[self.feed_index] )
-            self.viewer.start( current_feed)
-
+        self._step(1)
 
     def previous_feed(self, event=None):
+        self._step(-1)
+
+    def message(self, text):
+        """Stop the ticker and show a message."""
         with self.lock:
-            self.feed_index = (self.feed_index - 1) % len(self.feeds)
-            self.viewer.stop()
-            current_feed = copy.copy( self.feeds[self.feed_index] )
-            self.viewer.start( current_feed)
+            self.viewer.stop(wait=True)
+            self.viewer.show(text.split("\n"), clear=True)
 
     def stop(self):
         with self.lock:
-            self.viewer.stop()
             self.viewer.terminate()
 
 
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="RSS ticker for a Raspberry Pi with a PiFace CAD")
+    parser.add_argument("--feeds", metavar="FILE",
+                        help="feeds file to use instead of the default locations")
+    parser.add_argument("--scroll-delay", type=float, default=SCROLL_DELAY, metavar="SECONDS",
+                        help="pause between scroll steps (default %(default)s)")
+    parser.add_argument("--no-shutdown", action="store_true",
+                        help="the shutdown button just exits instead of shutting the Pi down")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        import pifacecad
+    except ImportError:
+        sys.exit("The pifacecad module is missing! Please install the PiFace CAD software.")
+
+    source = FeedSource([args.feeds] if args.feeds else CONFIG_PATHS, DEFAULT_FEEDS)
+    cad = pifacecad.PiFaceCAD()
+
+    exit_event = threading.Event()
+    shutdown_requested = threading.Event()
+
+    def request_exit(*_):
+        exit_event.set()
+
+    def request_shutdown(event=None):
+        shutdown_requested.set()
+        exit_event.set()
+
+    signal.signal(signal.SIGINT, request_exit)
+    signal.signal(signal.SIGTERM, request_exit)
+
+    controller = RSSController(cad, source, args.scroll_delay)
+    listener = pifacecad.SwitchEventListener(chip=cad)
+    listener_active = False
+    try:
+        if source.error:    # tell the user, then carry on with the built-in feeds
+            controller.message("Feeds file error\nUsing defaults")
+            exit_event.wait(3)
+            controller.restart()
+
+        listener.register(BUTTON_SHUTDOWN, pifacecad.IODIR_ON, request_shutdown)
+        listener.register(BUTTON_PREVIOUS, pifacecad.IODIR_ON, controller.previous_feed)
+        listener.register(BUTTON_NEXT, pifacecad.IODIR_ON, controller.next_feed)
+        listener.activate()
+        listener_active = True
+
+        while not exit_event.wait(1):   # wait until exit
+            pass
+    finally:
+        if listener_active:
+            listener.deactivate()
+        do_shutdown = shutdown_requested.is_set() and not args.no_shutdown
+        if do_shutdown:
+            controller.message("Shutdown In %d" % SHUTDOWN_DELAY)
+            time.sleep(SHUTDOWN_DELAY)
+        controller.stop()
+
+    if do_shutdown:
+        subprocess.call(["sudo", "shutdown", "-h", "now"])
+
+
 if __name__ == "__main__":
-
-        feeds = \
-         [RSSFeed(s['feed_name'], s['url']) for s in RSS_FEEDS]
-
-        cad = pifacecad.PiFaceCAD()
-
-        # global rssdisplay
-        rssdisplay = RSSController(cad, feeds)
-
-        # wait for button presses
-        switchlistener = pifacecad.SwitchEventListener(chip=cad)
-        switchlistener.register(4, pifacecad.IODIR_ON, end_barrier.wait)
-        switchlistener.register(6, pifacecad.IODIR_ON, rssdisplay.previous_feed)
-        switchlistener.register(7, pifacecad.IODIR_ON, rssdisplay.next_feed)
-        switchlistener.activate()
-
-        end_barrier.wait()  # wait unitl exit
-        switchlistener.deactivate()
-        rssdisplay.stop()
-        cad.lcd.write("Shutdown In 5")
-        time.sleep(5)
-        cad.lcd.clear()
-        os.system("sudo shutdown -h now")
-        #sys.exit() # Uncomment this and comment the above to exit rather than shutdown.
-        
-        
-
+    main()
