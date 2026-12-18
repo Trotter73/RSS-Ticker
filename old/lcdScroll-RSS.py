@@ -8,7 +8,12 @@ Free and open for all to use.  But put credit where credit is due.
 
 OVERVIEW:-----------------------------------------------------------------------
 Obtian data from an RSS feed and display it on an LCD
+
+Early prototype, kept for reference.  It has been superseded by RSSFeed-Multi.py
 """
+import os
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))  # for lcdScroll
 from time import sleep
 import time
 import pifacecad
