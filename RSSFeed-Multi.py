@@ -403,6 +403,9 @@ def parse_args(argv=None):
                         help="feeds file to use instead of the default locations")
     parser.add_argument("--scroll-delay", type=float, default=SCROLL_DELAY, metavar="SECONDS",
                         help="pause between scroll steps (default %(default)s)")
+    parser.add_argument("--spi-speed", type=int, default=None, metavar="HZ",
+                        help="SPI clock for the PiFace CAD (library default is 100000; "
+                             "try 1000000 with the fixed pifacecad fork for faster display updates)")
     parser.add_argument("--no-shutdown", action="store_true",
                         help="the shutdown button just exits instead of shutting the Pi down")
     return parser.parse_args(argv)
@@ -418,6 +421,9 @@ def main(argv=None):
 
     source = FeedSource([args.feeds] if args.feeds else CONFIG_PATHS, DEFAULT_FEEDS)
     cad = pifacecad.PiFaceCAD()
+    if args.spi_speed:
+        cad.speed_hz = args.spi_speed  # read on every SPI transfer, so this works with any pifacecad version
+        logging.info("SPI speed set to %d Hz", args.spi_speed)
 
     exit_event = threading.Event()
     shutdown_requested = threading.Event()

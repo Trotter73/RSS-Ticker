@@ -10,6 +10,14 @@ The `feedparser` module is required. On current Raspberry Pi OS, `pip` refuses t
 
 (or `pip install feedparser` inside a virtual environment). The PiFace CAD software (`pifacecad`) must also be installed.
 
+The original PiFace packages no longer install or run reliably on current Raspberry Pi OS (the buttons need a newer GPIO numbering scheme, `distutils` is gone, and `lirc` is a hard requirement). Fixed forks work with this ticker; install them, with `feedparser`, in one virtual environment (and enable SPI with `sudo raspi-config`):
+
+    python3 -m venv --system-site-packages ~/piface-venv
+    ~/piface-venv/bin/pip install git+https://github.com/Trotter73/pifacecad feedparser
+    ~/piface-venv/bin/python RSSFeed-Multi.py
+
+The forks are https://github.com/Trotter73/pifacecad and https://github.com/Trotter73/pifacecommon (the infra-red remote support is optional and not needed here).
+
 ## Run
 
     python3 RSSFeed-Multi.py
@@ -20,6 +28,7 @@ Options:
 | --- | --- |
 | `--feeds FILE` | use this feeds file instead of the default locations |
 | `--scroll-delay SECONDS` | pause between scroll steps (default 0.15) |
+| `--spi-speed HZ` | SPI clock for the display (library default 100000). With the fixed `pifacecad` fork, try `1000000` for faster, smoother updates |
 | `--no-shutdown` | the shutdown button just exits instead of shutting the Pi down |
 
 `RSSFeed-Multi-Ext.py` is kept so existing start-up scripts keep working; it just runs `RSSFeed-Multi.py`.
@@ -63,13 +72,13 @@ An example systemd service, saved as `/etc/systemd/system/rss-ticker.service` (a
     Wants=network-online.target
 
     [Service]
-    ExecStart=/usr/bin/python3 /home/pi/RSS-Ticker/RSSFeed-Multi.py
+    ExecStart=/home/pi/piface-venv/bin/python /home/pi/RSS-Ticker/RSSFeed-Multi.py
     Restart=on-failure
 
     [Install]
     WantedBy=multi-user.target
 
-then `sudo systemctl enable --now rss-ticker`.
+then `sudo systemctl enable --now rss-ticker`. (Use `/usr/bin/python3` instead if you installed the PiFace software system-wide.)
 
 ## Credits
 `lcdScroll.py` is originally by Eric Pavey, 2014-02-08, http://www.akeric.com/blog . Some mods by Martin Coleman to get it to run on Python 3.
