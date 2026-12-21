@@ -74,10 +74,6 @@ FETCH_TIMEOUT = 10       # seconds before giving up on a download
 MAX_FEED_BYTES = 2 * 1024 * 1024
 USER_AGENT = "RSS-Ticker/2.0 (+https://github.com/Trotter73/RSS-Ticker)"
 
-SCROLL_SPACE = " :: "    # shown between the end of a scrolling line and its start again
-DDRAM_COLUMNS = 40       # the LCD controller remembers 40 characters per row (16 are visible)
-ROW_ADDRESS = (0x00, 0x40)   # where each row starts in the LCD controller's memory
-
 SHUTDOWN_DELAY = 5       # seconds the "Shutdown In 5" message is shown
 BUTTON_SHUTDOWN = 4      # the button on its own
 BUTTON_PREVIOUS = 6      # rocker switch, left
@@ -242,10 +238,9 @@ def fetch_titles(url):
 # LCD
 # ---------------------------------------------------------------------------
 class FeedViewer(object):
-    def __init__(self, cad, scroll_delay=SCROLL_DELAY, hardware_scroll=False):
+    def __init__(self, cad, scroll_delay=SCROLL_DELAY):
         self.cad = cad
         self.scroll_delay = scroll_delay
-        self.hardware_scroll = hardware_scroll
         self.lcd_lock = threading.Lock()    # only one thread may touch the LCD at a time
         self._stop_event = None
         self._thread = None
@@ -333,9 +328,7 @@ class FeedViewer(object):
             position += 1
 
     def _scroll_headline(self, stop, name, title):
-        if self.hardware_scroll and len(title) > LCD_WIDTH:
-            return self._scroll_headline_hardware(stop, name, title)
-        scroller = Scroller(lines=[name, title], width=LCD_WIDTH, height=LCD_HEIGHT, space=SCROLL_SPACE)
+        scroller = Scroller(lines=[name, title], width=LCD_WIDTH, height=LCD_HEIGHT)
         cycle = scroller.scroll_cycle()
         if not cycle:           # it all fits, so just hold it
             if self._write_rows(scroller.rows(), stop):
@@ -360,54 +353,12 @@ class FeedViewer(object):
             scroller.advance()
 
 
-    def _scroll_headline_hardware(self, stop, name, title):
-        """
-        Scroll using the LCD's own display-shift command (one command moves the whole
-        display), instead of rewriting the characters, so there is no visible redraw.
-
-        The controller remembers 40 characters per row and the display is a 16
-        character window onto them. To scroll we write the character that is about to
-        come into view (it is off-screen, so nobody sees it) and then shift the window
-        by one. The shift moves *both* rows, so the feed name can't stay put: it
-        scrolls along with the headline, repeating.
-        """
-        texts = [name + SCROLL_SPACE, title + SCROLL_SPACE]
-        lcd = self.cad.lcd
-        with self.lcd_lock:
-            if stop.is_set():
-                return
-            lcd.clear()         # also puts the window back at the start
-            for row, text in enumerate(texts):
-                lcd.set_ddram_address(ROW_ADDRESS[row])
-                for index in range(LCD_WIDTH):
-                    lcd.send_data(ord(text[index % len(text)]))
-        if stop.wait(START_PAUSE):
-            return
-
-        next_tick = time.monotonic()
-        for step in range(len(texts[1]) * SCROLL_CYCLES):
-            index = step + LCD_WIDTH            # the position about to scroll into view
-            with self.lcd_lock:
-                if stop.is_set():
-                    return
-                for row, text in enumerate(texts):
-                    lcd.set_ddram_address(ROW_ADDRESS[row] + index % DDRAM_COLUMNS)
-                    lcd.send_data(ord(text[index % len(text)]))
-                lcd.move_left()
-            next_tick = max(next_tick + self.scroll_delay, time.monotonic())
-            if stop.wait(max(0.0, next_tick - time.monotonic())):
-                return
-        with self.lcd_lock:     # put the window back, ready for ordinary writes
-            if not stop.is_set():
-                lcd.clear()
-
-
 class RSSController(object):
-    def __init__(self, cad, source, scroll_delay=SCROLL_DELAY, hardware_scroll=False):
+    def __init__(self, cad, source, scroll_delay=SCROLL_DELAY):
         self.source = source
         self.feed_index = 0
         self.lock = threading.Lock()
-        self.viewer = FeedViewer(cad, scroll_delay, hardware_scroll)
+        self.viewer = FeedViewer(cad, scroll_delay)
         with self.lock:
             self._show_current()
 
@@ -452,9 +403,6 @@ def parse_args(argv=None):
                         help="feeds file to use instead of the default locations")
     parser.add_argument("--scroll-delay", type=float, default=SCROLL_DELAY, metavar="SECONDS",
                         help="pause between scroll steps (default %(default)s)")
-    parser.add_argument("--smooth", action="store_true",
-                        help="scroll with the LCD's own shift command: no visible redraw, but "
-                             "the feed name scrolls along with the headline")
     parser.add_argument("--no-shutdown", action="store_true",
                         help="the shutdown button just exits instead of shutting the Pi down")
     return parser.parse_args(argv)
@@ -495,7 +443,7 @@ def main(argv=None):
     listener_active = False
     do_shutdown = False
     try:
-        controller = RSSController(cad, source, args.scroll_delay, args.smooth)
+        controller = RSSController(cad, source, args.scroll_delay)
         listener = pifacecad.SwitchEventListener(chip=cad)
 
         if source.error:    # tell the user, then carry on with the built-in feeds

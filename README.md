@@ -20,13 +20,9 @@ Options:
 | --- | --- |
 | `--feeds FILE` | use this feeds file instead of the default locations |
 | `--scroll-delay SECONDS` | pause between scroll steps (default 0.15) |
-| `--smooth` | scroll with the LCD's own shift command (see below) |
 | `--no-shutdown` | the shutdown button just exits instead of shutting the Pi down |
 
 `RSSFeed-Multi-Ext.py` is kept so existing start-up scripts keep working; it just runs `RSSFeed-Multi.py`.
-
-### Smooth scrolling
-By default each scroll step rewrites the headline row one character at a time, which on the PiFace CAD is slow enough that you can see the row being redrawn from left to right. With `--smooth` the display's built-in shift command is used instead: a single command moves the whole display, so there is no redraw at all. The catch is that the shift moves *both* rows, so the feed name scrolls along with the headline (repeating, with ` :: ` between) instead of staying put. Headlines that fit on one line are still shown normally.
 
 ## Buttons
 * Rocker switch (left / right): previous / next feed
