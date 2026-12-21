@@ -403,41 +403,59 @@ def main(argv=None):
     exit_event = threading.Event()
     shutdown_requested = threading.Event()
 
-    def request_exit(*_):
+    def request_exit(signum=None, frame=None):
+        if exit_event.is_set():     # a second Ctrl-C / SIGTERM: don't wait for a tidy exit
+            os._exit(130)
         exit_event.set()
 
     def request_shutdown(event=None):
+        log.info("Button %d: shutdown", BUTTON_SHUTDOWN)
         shutdown_requested.set()
         exit_event.set()
 
-    signal.signal(signal.SIGINT, request_exit)
-    signal.signal(signal.SIGTERM, request_exit)
+    def logged(name, action):
+        def handler(event=None):
+            log.info("Button: %s", name)
+            action()
+        return handler
 
-    controller = RSSController(cad, source, args.scroll_delay)
-    listener = pifacecad.SwitchEventListener(chip=cad)
+    controller = None
+    listener = None
     listener_active = False
+    do_shutdown = False
     try:
+        controller = RSSController(cad, source, args.scroll_delay)
+        listener = pifacecad.SwitchEventListener(chip=cad)
+
         if source.error:    # tell the user, then carry on with the built-in feeds
             controller.message("Feeds file error\nUsing defaults")
             exit_event.wait(3)
             controller.restart()
 
         listener.register(BUTTON_SHUTDOWN, pifacecad.IODIR_ON, request_shutdown)
-        listener.register(BUTTON_PREVIOUS, pifacecad.IODIR_ON, controller.previous_feed)
-        listener.register(BUTTON_NEXT, pifacecad.IODIR_ON, controller.next_feed)
+        listener.register(BUTTON_PREVIOUS, pifacecad.IODIR_ON, logged("previous feed", controller.previous_feed))
+        listener.register(BUTTON_NEXT, pifacecad.IODIR_ON, logged("next feed", controller.next_feed))
         listener.activate()
         listener_active = True
+
+        # These handlers must only be installed *after* activate(): it starts the
+        # button-detector as a separate (forked) process, and listener.deactivate()
+        # stops that with SIGTERM. A child that inherited our handlers would ignore
+        # SIGTERM, and deactivate() (so Ctrl-C and the shutdown button) would hang.
+        signal.signal(signal.SIGINT, request_exit)
+        signal.signal(signal.SIGTERM, request_exit)
 
         while not exit_event.wait(1):   # wait until exit
             pass
     finally:
         if listener_active:
             listener.deactivate()
-        do_shutdown = shutdown_requested.is_set() and not args.no_shutdown
-        if do_shutdown:
-            controller.message("Shutdown In %d" % SHUTDOWN_DELAY)
-            time.sleep(SHUTDOWN_DELAY)
-        controller.stop()
+        if controller is not None:
+            do_shutdown = shutdown_requested.is_set() and not args.no_shutdown
+            if do_shutdown:
+                controller.message("Shutdown In %d" % SHUTDOWN_DELAY)
+                time.sleep(SHUTDOWN_DELAY)
+            controller.stop()
 
     if do_shutdown:
         subprocess.call(["sudo", "shutdown", "-h", "now"])
