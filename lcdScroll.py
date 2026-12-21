@@ -79,14 +79,27 @@ class Scroller(object):
         """
         return max([len(ln) for ln in self.lines if len(ln) > self.width] or [0])
 
+    def rows(self):
+        """
+        Return : list of strings : What to show on each row right now, without
+            scrolling.  Every row is clipped *and padded* to self.width, so that
+            it fully overwrites the previous contents.  Handy for only redrawing
+            the rows that changed (writing to an LCD is slow).
+        """
+        return [ln[:self.width].ljust(self.width) for ln in self.lines]
+
     def current(self):
         """
         Return : string : The message to display right now, without scrolling.
             Each line is separated by the \\n (linefeed) character that the
-            Adafruit LCD expects.  Each line is clipped *and padded* to
-            self.width, so that it fully overwrites the previous contents.
+            Adafruit LCD expects.  See rows().
         """
-        return "\n".join(ln[:self.width].ljust(self.width) for ln in self.lines)
+        return "\n".join(self.rows())
+
+    def advance(self):
+        """Scroll the text by one character, without returning anything."""
+        self.lines = [ln[1:] + ln[0] if len(ln) > self.width else ln
+                      for ln in self.lines]
 
     def scroll(self):
         """
@@ -95,6 +108,5 @@ class Scroller(object):
 
         Return : string : The message to display to the LCD, see current().
         """
-        self.lines = [ln[1:] + ln[0] if len(ln) > self.width else ln
-                      for ln in self.lines]
+        self.advance()
         return self.current()

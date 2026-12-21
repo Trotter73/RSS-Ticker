@@ -19,7 +19,7 @@ Options:
 | Option | Meaning |
 | --- | --- |
 | `--feeds FILE` | use this feeds file instead of the default locations |
-| `--scroll-delay SECONDS` | pause between scroll steps (default 0.05) |
+| `--scroll-delay SECONDS` | pause between scroll steps (default 0.15) |
 | `--no-shutdown` | the shutdown button just exits instead of shutting the Pi down |
 
 `RSSFeed-Multi-Ext.py` is kept so existing start-up scripts keep working; it just runs `RSSFeed-Multi.py`.

@@ -64,7 +64,7 @@ log = logging.getLogger("rss-ticker")
 LCD_WIDTH = 16
 LCD_HEIGHT = 2
 
-SCROLL_DELAY = 0.05      # seconds per character step (the old code really ran at ~0.05)
+SCROLL_DELAY = 0.15      # seconds per character step (~7 characters a second)
 START_PAUSE = 1.5        # seconds to show a long headline before it starts scrolling
 SCROLL_CYCLES = 2        # how many times a long headline scrolls before moving on
 HOLD_SECONDS = 6         # how long a headline that fits on one line stays up
@@ -273,19 +273,28 @@ class FeedViewer(object):
 
     def show(self, lines, stop=None, clear=False):
         """Write lines to the LCD. Returns False (and writes nothing) if `stop` has been set."""
-        text = Scroller(lines=lines, width=LCD_WIDTH, height=LCD_HEIGHT).current()
-        return self._write(text, stop, clear)
+        rows = Scroller(lines=lines, width=LCD_WIDTH, height=LCD_HEIGHT).rows()
+        return self._write_rows(rows, stop, clear=clear)
 
-    def _write(self, text, stop=None, clear=False):
+    def _write_rows(self, rows, stop=None, shown=None, clear=False):
+        """
+        Write rows to the LCD, skipping any row that is the same as the one in `shown`
+        (what is on the display already). Every character written is several SPI
+        transfers, so redrawing only what changed keeps the scrolling steady.
+        Returns False (and writes nothing) if `stop` has been set.
+        """
         with self.lcd_lock:
             if stop is not None and stop.is_set():
                 return False
             if clear:
                 self.cad.lcd.clear()
-            # Always start from the top-left; otherwise the cursor carries on from
-            # wherever the last write ended and the first row is written off-screen.
-            self.cad.lcd.set_cursor(0, 0)
-            self.cad.lcd.write(text)
+                shown = None
+            for number, row in enumerate(rows):
+                if shown is None or shown[number] != row:
+                    # Always set the position first: write() carries on from wherever
+                    # the library thinks the cursor is, not from the top-left.
+                    self.cad.lcd.set_cursor(0, number)
+                    self.cad.lcd.write(row)
             return True
 
     def _update(self, feed, stop):
@@ -322,16 +331,26 @@ class FeedViewer(object):
         scroller = Scroller(lines=[name, title], width=LCD_WIDTH, height=LCD_HEIGHT)
         cycle = scroller.scroll_cycle()
         if not cycle:           # it all fits, so just hold it
-            if self._write(scroller.current(), stop):
+            if self._write_rows(scroller.rows(), stop):
                 stop.wait(HOLD_SECONDS)
             return
-        frame = scroller.current()
+        shown = None
+        next_tick = time.monotonic()
         for step in range(cycle * SCROLL_CYCLES):
-            if not self._write(frame, stop):
+            rows = scroller.rows()
+            if not self._write_rows(rows, stop, shown):
                 return
-            if stop.wait(START_PAUSE if step == 0 else self.scroll_delay):
+            shown = rows
+            # Aim for a steady rate: time spent writing to the LCD is not added on top
+            # of the delay (but if we fall behind we don't rush to catch up either).
+            now = time.monotonic()
+            if step == 0:
+                next_tick = now + START_PAUSE
+            else:
+                next_tick = max(next_tick + self.scroll_delay, now)
+            if stop.wait(max(0.0, next_tick - time.monotonic())):
                 return
-            frame = scroller.scroll()
+            scroller.advance()
 
 
 class RSSController(object):
