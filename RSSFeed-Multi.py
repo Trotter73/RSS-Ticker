@@ -31,6 +31,7 @@ Two file formats are understood:
 """
 
 import argparse
+import contextlib
 import ast
 import html
 import http.client
@@ -289,12 +290,16 @@ class FeedViewer(object):
             if clear:
                 self.cad.lcd.clear()
                 shown = None
-            for number, row in enumerate(rows):
-                if shown is None or shown[number] != row:
-                    # Always set the position first: write() carries on from wherever
-                    # the library thinks the cursor is, not from the top-left.
-                    self.cad.lcd.set_cursor(0, number)
-                    self.cad.lcd.write(row)
+            # With the fixed pifacecad fork, everything inside batched() goes to the SPI
+            # bus in a single system call, which matters a lot on a slow Pi.
+            batched = getattr(self.cad.lcd, "batched", None)
+            with (batched() if batched else contextlib.nullcontext()):
+                for number, row in enumerate(rows):
+                    if shown is None or shown[number] != row:
+                        # Always set the position first: write() carries on from wherever
+                        # the library thinks the cursor is, not from the top-left.
+                        self.cad.lcd.set_cursor(0, number)
+                        self.cad.lcd.write(row)
             return True
 
     def _update(self, feed, stop):
