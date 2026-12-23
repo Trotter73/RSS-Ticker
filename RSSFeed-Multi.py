@@ -249,9 +249,24 @@ class FeedViewer(object):
         self._stop_event = None
         self._thread = None
         self.backlight = True
+        self.last_activity = time.monotonic()    # the last button press (or start-up)
         self.cad.lcd.backlight_on()
         self.cad.lcd.blink_off()
         self.cad.lcd.cursor_off()
+
+    def touch(self):
+        """Note that a button was pressed, which restarts the backlight timeout."""
+        self.last_activity = time.monotonic()
+
+    def backlight_off_if_idle(self, seconds):
+        """Turn the backlight off if no button has been pressed for `seconds`.
+        Returns True if it did."""
+        with self.lcd_lock:
+            if self.backlight and time.monotonic() - self.last_activity >= seconds:
+                self.backlight = False
+                self.cad.lcd.backlight_off()
+                return True
+            return False
 
     def toggle_backlight(self):
         """Turn the backlight off if it is on, and on if it is off. Returns True if it is now on."""
@@ -434,9 +449,15 @@ def parse_args(argv=None):
     parser.add_argument("--spi-speed", type=int, default=None, metavar="HZ",
                         help="SPI clock for the PiFace CAD (library default is 100000; "
                              "try 1000000 with the fixed pifacecad fork for faster display updates)")
+    parser.add_argument("--backlight-timeout", type=float, default=0, metavar="MINUTES",
+                        help="turn the backlight off after this many minutes without a button "
+                             "press; any rocker press turns it back on (default 0 = never)")
     parser.add_argument("--no-shutdown", action="store_true",
                         help="the shutdown button just exits instead of shutting the Pi down")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.backlight_timeout < 0:
+        parser.error("--backlight-timeout must not be negative")
+    return args
 
 
 def main(argv=None):
@@ -467,6 +488,7 @@ def main(argv=None):
         exit_event.set()
 
     def toggle_backlight(event=None):
+        controller.viewer.touch()
         on = controller.viewer.toggle_backlight()
         log.info("Button %d: backlight %s", BUTTON_BACKLIGHT, "on" if on else "off")
 
@@ -474,6 +496,7 @@ def main(argv=None):
         """A rocker press that lights a dark display does only that; once it is lit,
         the same press does its normal job."""
         def handler(event=None):
+            controller.viewer.touch()
             if controller.viewer.wake():
                 log.info("Button: %s (backlight on)", name)
             else:
@@ -510,8 +533,10 @@ def main(argv=None):
         signal.signal(signal.SIGINT, request_exit)
         signal.signal(signal.SIGTERM, request_exit)
 
+        idle_seconds = args.backlight_timeout * 60
         while not exit_event.wait(1):   # wait until exit
-            pass
+            if idle_seconds > 0 and controller.viewer.backlight_off_if_idle(idle_seconds):
+                log.info("No button pressed for %g minutes: backlight off", args.backlight_timeout)
     finally:
         if listener_active:
             listener.deactivate()

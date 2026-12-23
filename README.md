@@ -29,13 +29,14 @@ Options:
 | `--feeds FILE` | use this feeds file instead of the default locations |
 | `--scroll-delay SECONDS` | pause between scroll steps (default 0.15) |
 | `--spi-speed HZ` | SPI clock for the display (library default 100000). With the fixed `pifacecad` fork, try `1000000` for faster, smoother updates |
+| `--backlight-timeout MINUTES` | turn the backlight off after this many minutes without a button press (default 0, meaning never). Any rocker press turns it back on |
 | `--no-shutdown` | the shutdown button just exits instead of shutting the Pi down |
 
 `RSSFeed-Multi-Ext.py` is kept so existing start-up scripts keep working; it just runs `RSSFeed-Multi.py`.
 
 ## Buttons
 * Rocker switch (left / right): previous / next feed. If the backlight is off, the first press only turns it back on (so is the press in the middle of the rocker); the next one changes feed.
-* Button 0 (the one furthest from button 4): backlight on / off.
+* Button 0 (the one furthest from button 4): backlight on / off. With `--backlight-timeout`, the backlight also goes off by itself after that many minutes without a button press.
 * Button 4 (the one on its own): shut the Pi down (or just exit with `--no-shutdown`). Ctrl-C and `systemctl stop` also clear the display and exit cleanly.
 
 ## Feeds file
