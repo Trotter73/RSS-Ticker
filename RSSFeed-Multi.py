@@ -65,7 +65,7 @@ log = logging.getLogger("rss-ticker")
 LCD_WIDTH = 16
 LCD_HEIGHT = 2
 
-SCROLL_DELAY = 0.15      # seconds per character step (~7 characters a second)
+SCROLL_DELAY = 0.3       # seconds per character step (~3 characters a second)
 START_PAUSE = 1.5        # seconds to show a long headline before it starts scrolling
 SCROLL_CYCLES = 2        # how many times a long headline scrolls before moving on
 HOLD_SECONDS = 6         # how long a headline that fits on one line stays up

@@ -27,7 +27,7 @@ Options:
 | Option | Meaning |
 | --- | --- |
 | `--feeds FILE` | use this feeds file instead of the default locations |
-| `--scroll-delay SECONDS` | pause between scroll steps (default 0.15) |
+| `--scroll-delay SECONDS` | pause between scroll steps (default 0.3) |
 | `--spi-speed HZ` | SPI clock for the display (library default 100000). With the fixed `pifacecad` fork, try `1000000` for faster, smoother updates |
 | `--no-shutdown` | the shutdown button just exits instead of shutting the Pi down |
 
