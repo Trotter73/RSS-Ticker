@@ -6,7 +6,8 @@ Creation Date      :  22/02/2022
 
 Free and open for all to use.  But put credit where credit is due.
 
-Use the rocker switch to flip between feeds, button 4 (the one on it's own) will shutdown.
+Use the rocker switch to flip between feeds, button 4 (the one on it's own) will shutdown,
+and button 0 (the one furthest from it) turns the backlight on and off.
 
 OVERVIEW:-----------------------------------------------------------------------
 Obtain data from RSS feeds and display it on a PiFace CAD LCD.
@@ -76,7 +77,9 @@ MAX_FEED_BYTES = 2 * 1024 * 1024
 USER_AGENT = "RSS-Ticker/2.0 (+https://github.com/Trotter73/RSS-Ticker)"
 
 SHUTDOWN_DELAY = 5       # seconds the "Shutdown In 5" message is shown
+BUTTON_BACKLIGHT = 0     # the button furthest from the shutdown button: backlight on/off
 BUTTON_SHUTDOWN = 4      # the button on its own
+BUTTON_ROCKER_PRESS = 5  # rocker switch, pressed in
 BUTTON_PREVIOUS = 6      # rocker switch, left
 BUTTON_NEXT = 7          # rocker switch, right
 
@@ -245,9 +248,29 @@ class FeedViewer(object):
         self.lcd_lock = threading.Lock()    # only one thread may touch the LCD at a time
         self._stop_event = None
         self._thread = None
+        self.backlight = True
         self.cad.lcd.backlight_on()
         self.cad.lcd.blink_off()
         self.cad.lcd.cursor_off()
+
+    def toggle_backlight(self):
+        """Turn the backlight off if it is on, and on if it is off. Returns True if it is now on."""
+        with self.lcd_lock:
+            self.backlight = not self.backlight
+            if self.backlight:
+                self.cad.lcd.backlight_on()
+            else:
+                self.cad.lcd.backlight_off()
+            return self.backlight
+
+    def wake(self):
+        """Turn the backlight on if it is off. Returns True if it had been off."""
+        with self.lcd_lock:
+            if self.backlight:
+                return False
+            self.backlight = True
+            self.cad.lcd.backlight_on()
+            return True
 
     def start(self, feed):
         """Show a feed. Whatever was showing before is stopped (without waiting for it)."""
@@ -443,10 +466,20 @@ def main(argv=None):
         shutdown_requested.set()
         exit_event.set()
 
-    def logged(name, action):
+    def toggle_backlight(event=None):
+        on = controller.viewer.toggle_backlight()
+        log.info("Button %d: backlight %s", BUTTON_BACKLIGHT, "on" if on else "off")
+
+    def wakes_backlight(name, action=None):
+        """A rocker press that lights a dark display does only that; once it is lit,
+        the same press does its normal job."""
         def handler(event=None):
-            log.info("Button: %s", name)
-            action()
+            if controller.viewer.wake():
+                log.info("Button: %s (backlight on)", name)
+            else:
+                log.info("Button: %s", name)
+                if action is not None:
+                    action()
         return handler
 
     controller = None
@@ -463,8 +496,10 @@ def main(argv=None):
             controller.restart()
 
         listener.register(BUTTON_SHUTDOWN, pifacecad.IODIR_ON, request_shutdown)
-        listener.register(BUTTON_PREVIOUS, pifacecad.IODIR_ON, logged("previous feed", controller.previous_feed))
-        listener.register(BUTTON_NEXT, pifacecad.IODIR_ON, logged("next feed", controller.next_feed))
+        listener.register(BUTTON_BACKLIGHT, pifacecad.IODIR_ON, toggle_backlight)
+        listener.register(BUTTON_ROCKER_PRESS, pifacecad.IODIR_ON, wakes_backlight("rocker press"))
+        listener.register(BUTTON_PREVIOUS, pifacecad.IODIR_ON, wakes_backlight("previous feed", controller.previous_feed))
+        listener.register(BUTTON_NEXT, pifacecad.IODIR_ON, wakes_backlight("next feed", controller.next_feed))
         listener.activate()
         listener_active = True
 

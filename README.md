@@ -34,7 +34,8 @@ Options:
 `RSSFeed-Multi-Ext.py` is kept so existing start-up scripts keep working; it just runs `RSSFeed-Multi.py`.
 
 ## Buttons
-* Rocker switch (left / right): previous / next feed
+* Rocker switch (left / right): previous / next feed. If the backlight is off, the first press only turns it back on (so is the press in the middle of the rocker); the next one changes feed.
+* Button 0 (the one furthest from button 4): backlight on / off.
 * Button 4 (the one on its own): shut the Pi down (or just exit with `--no-shutdown`). Ctrl-C and `systemctl stop` also clear the display and exit cleanly.
 
 ## Feeds file
