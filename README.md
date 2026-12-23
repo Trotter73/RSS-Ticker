@@ -72,13 +72,15 @@ An example systemd service, saved as `/etc/systemd/system/rss-ticker.service` (a
     Wants=network-online.target
 
     [Service]
-    ExecStart=/home/pi/piface-venv/bin/python /home/pi/RSS-Ticker/RSSFeed-Multi.py
+    ExecStart=/home/pi/piface-venv/bin/python /home/pi/RSS-Ticker/RSSFeed-Multi.py --scroll-delay 0.3 --spi-speed 1000000
     Restart=on-failure
 
     [Install]
     WantedBy=multi-user.target
 
 then `sudo systemctl enable --now rss-ticker`. (Use `/usr/bin/python3` instead if you installed the PiFace software system-wide.)
+
+The two options on the `ExecStart` line are a good starting point with the fixed `pifacecad` fork on an original Pi B: a scroll step every 0.3 s and the SPI clock at 1 MHz look smooth and use roughly 10-18% of the CPU. Leave them off to get the plain defaults, and see the options table above to tune them. After editing the service file run `sudo systemctl daemon-reload && sudo systemctl restart rss-ticker`.
 
 ## Credits
 `lcdScroll.py` is originally by Eric Pavey, 2014-02-08, http://www.akeric.com/blog . Some mods by Martin Coleman to get it to run on Python 3.
